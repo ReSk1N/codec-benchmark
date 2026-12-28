@@ -11,7 +11,12 @@ if str(ROOT) not in sys.path:
 
 from codec.color import rgb_to_ycbcr_420, ycbcr_420_to_rgb
 from codec.dct import BASE_QY, block_dct_quantize, block_dct_quantize_loop, scale_quant_table
-from codec.entropy import decode_channel_blocks, encode_channel_blocks
+from codec.entropy import (
+    HAS_CPP_ENTROPY,
+    decode_channel_blocks,
+    encode_channel_blocks,
+    encode_channel_blocks_py,
+)
 from codec.metrics import compute_psnr, compute_ssim
 from codec.pipeline import JpegCodec, WaveletCodec
 from codec.wavelet import dwt2_multilevel, idwt2_multilevel
@@ -59,6 +64,37 @@ def test_huffman_quantized_roundtrip_bit_exact(quality: int) -> None:
     packed_c = encode_channel_blocks(cbq, "C")
     decoded_c = decode_channel_blocks(packed_c, cbq.shape[0], cbq.shape[1], "C")
     np.testing.assert_array_equal(decoded_c, cbq)
+
+
+@pytest.mark.skipif(not HAS_CPP_ENTROPY, reason="C++17 _codec_cpp extension not built")
+@pytest.mark.parametrize("quality", [10, 50, 90])
+def test_cpp_huffman_matches_python_bit_exact(quality: int) -> None:
+    """Verify C++17 pybind11 encoder produces bit-exact identical bytes to Python reference."""
+    img = _synthetic_rgb(96, 112)
+    y, cb, cr = rgb_to_ycbcr_420(img)
+    qy = scale_quant_table(BASE_QY, quality)
+    for ch, ch_type in ((y, "Y"), (cb, "C"), (cr, "C")):
+        q_blocks, _, _ = block_dct_quantize(ch, qy)
+        py_bytes = encode_channel_blocks_py(q_blocks, ch_type)
+        cpp_bytes = encode_channel_blocks(q_blocks, ch_type, use_cpp=True)
+        assert cpp_bytes == py_bytes
+
+
+@pytest.mark.skipif(not HAS_CPP_ENTROPY, reason="C++17 _codec_cpp extension not built")
+def test_cpp_huffman_edge_cases_bit_exact() -> None:
+    """Verify C++17 encoder matches Python on all-zero, high-magnitude clamp, and ZRL-heavy blocks."""
+    # 1. All-zero blocks (pure EOB)
+    zeros = np.zeros((4, 4, 8, 8), dtype=np.int16)
+    assert encode_channel_blocks(zeros, "Y", use_cpp=True) == encode_channel_blocks_py(zeros, "Y")
+
+    # 2. Extreme DC/AC clamping (>2047 / >1023) & long zero runs triggering multiple ZRL (0xF0)
+    edge = np.zeros((3, 3, 8, 8), dtype=np.int16)
+    edge[0, 0, 0, 0] = 3000
+    edge[0, 1, 0, 0] = -3000
+    edge[0, 0, 7, 7] = 1500   # 62 preceding zeros -> 3x ZRL + AC clamp
+    edge[1, 2, 7, 6] = -1500  # negative AC clamp after long run
+    for ch_type in ("Y", "C"):
+        assert encode_channel_blocks(edge, ch_type, use_cpp=True) == encode_channel_blocks_py(edge, ch_type)
 
 
 def test_jpeg_codec_quality_monotonicity() -> None:

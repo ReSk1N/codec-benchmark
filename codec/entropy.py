@@ -1,7 +1,28 @@
 """Standards-compliant ITU-T T.81 canonical Huffman coding and binary bitstream I/O."""
 
+from pathlib import Path
+import sys
 import numpy as np
 from .dct import INV_ZIGZAG_INDEX, ZIGZAG_INDEX
+
+# Optional C++17 pybind11 accelerator (automatic fallback to pure Python if unavailable).
+_codec_cpp = None
+try:
+    from . import _codec_cpp as _cpp_mod  # type: ignore[attr-defined]
+    _codec_cpp = _cpp_mod
+except ImportError:
+    _cpp_build_dir = Path(__file__).resolve().parents[1] / "cpp" / "build"
+    if _cpp_build_dir.is_dir():
+        _build_str = str(_cpp_build_dir)
+        if _build_str not in sys.path:
+            sys.path.insert(0, _build_str)
+        try:
+            import _codec_cpp as _cpp_mod  # type: ignore[import-not-found]
+            _codec_cpp = _cpp_mod
+        except ImportError:
+            _codec_cpp = None
+
+HAS_CPP_ENTROPY: bool = _codec_cpp is not None
 
 # ITU-T T.81 Annex K standard canonical Huffman specifications (BITS[1..16], HUFFVAL)
 _DC_LUMA_BITS = (0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0)
@@ -188,8 +209,8 @@ def _decode_signed_amplitude(size: int, bits: int) -> int:
     return bits
 
 
-def encode_channel_blocks(quant_blocks: np.ndarray, ch_type: str) -> bytes:
-    """Encode (bh, bw, 8, 8) int16 quantized DCT blocks into a compact binary byte stream."""
+def encode_channel_blocks_py(quant_blocks: np.ndarray, ch_type: str) -> bytes:
+    """Pure-Python reference encoder for (bh, bw, 8, 8) int16 quantized DCT blocks."""
     dc_map = (DC_LUMA if ch_type == "Y" else DC_CHROMA).encode_map
     ac_map = (AC_LUMA if ch_type == "Y" else AC_CHROMA).encode_map
 
@@ -273,6 +294,13 @@ def encode_channel_blocks(quant_blocks: np.ndarray, ch_type: str) -> bytes:
     if nbits > 0:
         buf.append((acc << (8 - nbits)) & 0xFF)
     return bytes(buf)
+
+
+def encode_channel_blocks(quant_blocks: np.ndarray, ch_type: str, use_cpp: bool = True) -> bytes:
+    """Encode (bh, bw, 8, 8) int16 quantized DCT blocks (uses C++17 pybind11 when available)."""
+    if use_cpp and _codec_cpp is not None:
+        return _codec_cpp.encode_channel_blocks(quant_blocks, ch_type)
+    return encode_channel_blocks_py(quant_blocks, ch_type)
 
 
 def decode_channel_blocks(data: bytes, bh: int, bw: int, ch_type: str) -> np.ndarray:
