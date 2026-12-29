@@ -1,5 +1,5 @@
-// C++17 pybind11 accelerated ITU-T T.81 canonical Huffman encoder for codec-benchmark.
-// Bit-exact match with codec/entropy.py::encode_channel_blocks_py.
+// C++17 pybind11 ITU-T T.81 canonical Huffman encoder.
+// Bit-exact with codec/entropy.py::encode_channel_blocks_py.
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -9,14 +9,13 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <vector>
 
 namespace py = pybind11;
 
 namespace {
 
-// Standard 8x8 JPEG zigzag scan order (maps zigzag index 0..63 -> flat row-major index 0..63).
+// 8x8 JPEG zigzag scan order (zigzag index -> flat row-major index).
 constexpr std::array<uint8_t, 64> kZigZag = {
      0,  1,  8, 16,  9,  2,  3, 10, 17, 24, 32, 25, 18, 11,  4,  5,
     12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13,  6,  7, 14, 21, 28,
@@ -93,7 +92,6 @@ constexpr std::array<uint8_t, 162> kAcChromaVals = {
     0xF9, 0xFA,
 };
 
-// One canonical Huffman codeword entry: O(1) lookup by 8-bit symbol (no hash map!).
 struct HuffCode {
     uint16_t code = 0;
     uint8_t length = 0;
@@ -133,12 +131,10 @@ struct AllHuffTables {
 };
 
 const AllHuffTables& get_tables() {
-    // Thread-safe lazy initialization (C++11+ magic static).
     static const AllHuffTables kTables;
     return kTables;
 }
 
-// Portable branchless-style bit length for unsigned values in [0, 2047].
 inline int bit_length_u16(uint32_t v) noexcept {
     int n = 0;
     if (v >= 256u) { v >>= 8; n += 8; }
@@ -148,8 +144,6 @@ inline int bit_length_u16(uint32_t v) noexcept {
     return n + static_cast<int>(v);
 }
 
-// Fast 64-bit MSB-first bitstream writer.
-// Keeps remaining bits (< 8) in the low bits of `acc_` and flushes full bytes into `buf_`.
 class BitWriter {
 public:
     explicit BitWriter(size_t reserve_bytes = 0) {
@@ -162,21 +156,18 @@ public:
         if (nbits == 0) {
             return;
         }
-        // Shift existing unread bits left and append the lowest `nbits` of `bits`.
         acc_ = (acc_ << nbits) | (static_cast<uint64_t>(bits) & ((uint64_t{1} << nbits) - 1u));
         nbits_ += nbits;
 
-        // Flush complete bytes (MSB first) whenever >= 8 bits are buffered.
         while (nbits_ >= 8) {
             nbits_ -= 8;
             buf_.push_back(static_cast<uint8_t>((acc_ >> nbits_) & 0xFFu));
         }
 
-        // Mask off already-flushed upper bits so acc_ only holds the leftover 0..7 bits.
+        // Mask upper bits so acc_ only holds leftover 0..7 bits
         acc_ &= (uint64_t{1} << nbits_) - 1u;
     }
 
-    // Pad any leftover 1..7 bits with trailing 0s to complete the final byte.
     void finish() {
         if (nbits_ > 0) {
             buf_.push_back(static_cast<uint8_t>((acc_ << (8 - nbits_)) & 0xFFu));
@@ -195,28 +186,6 @@ private:
 
 }  // namespace
 
-// Step 1 sanity helper: zero-copy inspection of (bh, bw, 8, 8) int16 NumPy array.
-std::tuple<int64_t, int64_t> inspect_blocks(
-    py::array_t<int16_t, py::array::c_style | py::array::forcecast> blocks) {
-    py::buffer_info info = blocks.request();
-    if (info.ndim != 4 || info.shape[2] != 8 || info.shape[3] != 8) {
-        throw std::invalid_argument("Expected a 4D array of shape (bh, bw, 8, 8)");
-    }
-
-    const int64_t num_blocks = info.shape[0] * info.shape[1];
-    const int64_t total_elems = num_blocks * 64;
-    const int16_t* ptr = static_cast<const int16_t*>(info.ptr);
-
-    int64_t nonzero = 0;
-    for (int64_t i = 0; i < total_elems; ++i) {
-        if (ptr[i] != 0) {
-            ++nonzero;
-        }
-    }
-    return {num_blocks, nonzero};
-}
-
-// Encode (bh, bw, 8, 8) int16 quantized DCT blocks into a compact ITU-T T.81 Huffman byte stream.
 py::bytes encode_channel_blocks(
     py::array_t<int16_t, py::array::c_style | py::array::forcecast> blocks,
     const std::string& ch_type) {
@@ -235,7 +204,6 @@ py::bytes encode_channel_blocks(
     const HuffCode eob = ac_table[0x00];
     const HuffCode zrl = ac_table[0xF0];
 
-    // Release the Python GIL during pure C++ computation (zero Python object access inside).
     BitWriter writer(static_cast<size_t>(num_blocks) * 8u);
     {
         py::gil_scoped_release release;
@@ -244,7 +212,7 @@ py::bytes encode_channel_blocks(
         for (int64_t b = 0; b < num_blocks; ++b) {
             const int16_t* blk = ptr + b * 64;
 
-            // 1. DC differential encoding (DPCM)
+            // DC DPCM
             int diff = static_cast<int>(blk[kZigZag[0]]) - prev_dc;
             if (diff > 2047) {
                 diff = 2047;
@@ -267,7 +235,7 @@ py::bytes encode_channel_blocks(
                 writer.write_bits(amp_bits, cat);
             }
 
-            // 2. AC Run-Length + Huffman encoding in zigzag order
+            // AC zigzag RLE + Huffman
             int run = 0;
             for (int idx = 1; idx < 64; ++idx) {
                 int val = static_cast<int>(blk[kZigZag[static_cast<size_t>(idx)]]);
@@ -305,10 +273,6 @@ py::bytes encode_channel_blocks(
 }
 
 PYBIND11_MODULE(_codec_cpp, m) {
-    m.doc() = "C++17 accelerated ITU-T T.81 canonical Huffman entropy coding for codec-benchmark";
-    m.def("inspect_blocks", &inspect_blocks,
-          "Inspect a (bh, bw, 8, 8) int16 NumPy array and return (num_blocks, nonzero_count)");
     m.def("encode_channel_blocks", &encode_channel_blocks,
-          py::arg("quant_blocks"), py::arg("ch_type"),
-          "Encode (bh, bw, 8, 8) int16 quantized DCT blocks into a bit-exact Huffman byte stream");
+          py::arg("quant_blocks"), py::arg("ch_type"));
 }

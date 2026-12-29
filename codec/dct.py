@@ -1,5 +1,3 @@
-"""Vectorized 8x8 2D-DCT/IDCT, JPEG quality-factor scaling, and loop baseline."""
-
 import numpy as np
 
 # Standard ITU-T T.81 Annex K Luminance & Chrominance quantization tables (Q=50)
@@ -58,7 +56,6 @@ DCT_MAT_T = DCT_MAT.T.copy()
 
 
 def scale_quant_table(base_q: np.ndarray, quality: int) -> np.ndarray:
-    """Scale standard JPEG quantization table using IJG quality factor (1..100)."""
     q = int(np.clip(quality, 1, 100))
     scale = 5000.0 / q if q < 50 else 200.0 - 2.0 * q
     scaled = np.floor((base_q * scale + 50.0) / 100.0)
@@ -66,7 +63,6 @@ def scale_quant_table(base_q: np.ndarray, quality: int) -> np.ndarray:
 
 
 def block_dct_quantize(channel: np.ndarray, q_table: np.ndarray) -> tuple[np.ndarray, int, int]:
-    """Vectorized 8x8 block 2D-DCT and quantization -> int16 quantized blocks (bh, bw, 8, 8)."""
     orig_h, orig_w = channel.shape
     pad_h = (8 - orig_h % 8) % 8
     pad_w = (8 - orig_w % 8) % 8
@@ -82,7 +78,6 @@ def block_dct_quantize(channel: np.ndarray, q_table: np.ndarray) -> tuple[np.nda
 def block_dequantize_idct(
     quant_blocks: np.ndarray, q_table: np.ndarray, orig_h: int, orig_w: int
 ) -> np.ndarray:
-    """Vectorized 8x8 dequantization and 2D-IDCT back to (orig_h, orig_w) float32."""
     bh, bw = quant_blocks.shape[:2]
     dequant = quant_blocks.astype(np.float32) * q_table
     spatial = np.einsum("ij,abjk,kl->abil", DCT_MAT_T, dequant, DCT_MAT, optimize=True)
@@ -91,7 +86,7 @@ def block_dequantize_idct(
 
 
 def block_dct_quantize_loop(channel: np.ndarray, q_table: np.ndarray) -> tuple[np.ndarray, int, int]:
-    """Reference Python nested-loop 8x8 DCT/quantization (for speedup benchmarking)."""
+    """Reference nested-loop 8x8 DCT used as the speedup benchmark baseline."""
     orig_h, orig_w = channel.shape
     pad_h = (8 - orig_h % 8) % 8
     pad_w = (8 - orig_w % 8) % 8

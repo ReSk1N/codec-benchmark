@@ -1,5 +1,3 @@
-"""Multi-level 2D Discrete Wavelet Transform (Haar & CDF 5/3 lifting) in pure NumPy."""
-
 import numpy as np
 
 
@@ -21,29 +19,25 @@ def _idwt1d_haar(low: np.ndarray, high: np.ndarray) -> np.ndarray:
 
 
 def _dwt1d_cdf53(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Biorthogonal CDF 5/3 lifting scheme (JPEG 2000 reversible-style transform)."""
+    """CDF 5/3 lifting with sqrt(2) L2 subband normalization so uniform quantization is balanced."""
     even = x[..., 0::2].astype(np.float32, copy=True)
     odd = x[..., 1::2].astype(np.float32, copy=True)
-    n = even.shape[-1]
 
-    # Predict step: d[i] = odd[i] - 0.5 * (even[i] + even[i+1])
     even_next = np.empty_like(even)
     even_next[..., :-1] = even[..., 1:]
     even_next[..., -1] = even[..., -1]
     high = odd - 0.5 * (even + even_next)
 
-    # Update step: s[i] = even[i] + 0.25 * (d[i-1] + d[i])
     high_prev = np.empty_like(high)
     high_prev[..., 1:] = high[..., :-1]
     high_prev[..., 0] = high[..., 0]
     low = even + 0.25 * (high_prev + high)
-    # L2 energy normalization (matches orthonormal Haar / JPEG 2000 subband energy)
+
     s2 = np.float32(np.sqrt(2.0))
     return low * s2, high / s2
 
 
 def _idwt1d_cdf53(low: np.ndarray, high: np.ndarray) -> np.ndarray:
-    """Exact inverse CDF 5/3 lifting scheme with L2 denormalization."""
     s2 = np.float32(np.sqrt(2.0))
     low_u = low / s2
     high_u = high * s2
@@ -82,7 +76,6 @@ def _idwt2_single(
 
 
 def dwt2_multilevel(channel: np.ndarray, levels: int = 3, wavelet: str = "cdf53") -> tuple[np.ndarray, int, int]:
-    """Multi-level 2D DWT packed into a single (padded_h, padded_w) subband coefficient plane."""
     orig_h, orig_w = channel.shape
     mult = 1 << levels
     pad_h = (mult - orig_h % mult) % mult
@@ -107,7 +100,6 @@ def dwt2_multilevel(channel: np.ndarray, levels: int = 3, wavelet: str = "cdf53"
 def idwt2_multilevel(
     coeffs: np.ndarray, orig_h: int, orig_w: int, levels: int = 3, wavelet: str = "cdf53"
 ) -> np.ndarray:
-    """Inverse multi-level 2D DWT restoring (orig_h, orig_w) float32 array."""
     ph, pw = coeffs.shape
     cur_h, cur_w = ph >> levels, pw >> levels
     sub = coeffs[:cur_h, :cur_w].astype(np.float32, copy=True)
@@ -124,14 +116,12 @@ def idwt2_multilevel(
 
 
 def deadzone_quantize(coeffs: np.ndarray, step: float) -> np.ndarray:
-    """JPEG 2000-style dead-zone uniform scalar quantization -> int16."""
     if step <= 0:
         return np.rint(coeffs).astype(np.int16)
     return (np.sign(coeffs) * np.floor(np.abs(coeffs) / step)).astype(np.int16)
 
 
 def deadzone_dequantize(q_coeffs: np.ndarray, step: float) -> np.ndarray:
-    """Mid-point dead-zone reconstruction."""
     if step <= 0:
         return q_coeffs.astype(np.float32)
     qf = q_coeffs.astype(np.float32)

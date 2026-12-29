@@ -1,5 +1,3 @@
-"""Unit tests for JPEG (DCT + canonical Huffman) and 2D Wavelet (Haar & CDF 5/3) codecs."""
-
 from pathlib import Path
 import sys
 import numpy as np
@@ -69,7 +67,6 @@ def test_huffman_quantized_roundtrip_bit_exact(quality: int) -> None:
 @pytest.mark.skipif(not HAS_CPP_ENTROPY, reason="C++17 _codec_cpp extension not built")
 @pytest.mark.parametrize("quality", [10, 50, 90])
 def test_cpp_huffman_matches_python_bit_exact(quality: int) -> None:
-    """Verify C++17 pybind11 encoder produces bit-exact identical bytes to Python reference."""
     img = _synthetic_rgb(96, 112)
     y, cb, cr = rgb_to_ycbcr_420(img)
     qy = scale_quant_table(BASE_QY, quality)
@@ -82,12 +79,10 @@ def test_cpp_huffman_matches_python_bit_exact(quality: int) -> None:
 
 @pytest.mark.skipif(not HAS_CPP_ENTROPY, reason="C++17 _codec_cpp extension not built")
 def test_cpp_huffman_edge_cases_bit_exact() -> None:
-    """Verify C++17 encoder matches Python on all-zero, high-magnitude clamp, and ZRL-heavy blocks."""
-    # 1. All-zero blocks (pure EOB)
     zeros = np.zeros((4, 4, 8, 8), dtype=np.int16)
     assert encode_channel_blocks(zeros, "Y", use_cpp=True) == encode_channel_blocks_py(zeros, "Y")
 
-    # 2. Extreme DC/AC clamping (>2047 / >1023) & long zero runs triggering multiple ZRL (0xF0)
+    # Clamping (>2047 DC / >1023 AC) and long zero runs triggering multiple ZRL (0xF0)
     edge = np.zeros((3, 3, 8, 8), dtype=np.int16)
     edge[0, 0, 0, 0] = 3000
     edge[0, 1, 0, 0] = -3000

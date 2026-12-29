@@ -1,10 +1,7 @@
-"""Image quality and rate-distortion metrics (PSNR, Gaussian-windowed SSIM, bpp)."""
-
 import numpy as np
 
 
 def compute_psnr(orig: np.ndarray, recon: np.ndarray) -> float:
-    """Peak Signal-to-Noise Ratio (dB) between two uint8/float RGB images."""
     diff = orig.astype(np.float64) - recon.astype(np.float64)
     mse = float(np.mean(diff * diff))
     if mse == 0.0:
@@ -19,18 +16,15 @@ def _gaussian_1d(size: int = 11, sigma: float = 1.5) -> np.ndarray:
 
 
 def _separable_conv2d(img: np.ndarray, kernel: np.ndarray) -> np.ndarray:
-    """Vectorized valid-mode separable 2D convolution using sliding_window_view."""
     k = len(kernel)
-    # Convolve along rows
     row_win = np.lib.stride_tricks.sliding_window_view(img, k, axis=1)
     tmp = np.tensordot(row_win, kernel, axes=([-1], [0]))
-    # Convolve along columns
     col_win = np.lib.stride_tricks.sliding_window_view(tmp, k, axis=0)
     return np.tensordot(col_win, kernel, axes=([-1], [0]))
 
 
 def compute_ssim(orig: np.ndarray, recon: np.ndarray) -> float:
-    """Luminance Structural Similarity Index (Wang et al. 2004) with 11x11 Gaussian window."""
+    """Luminance SSIM (Wang et al. 2004, 11x11 Gaussian window)."""
     if orig.ndim == 3:
         w = np.array([0.299, 0.587, 0.114], dtype=np.float64)
         x = orig.astype(np.float64) @ w
@@ -60,5 +54,4 @@ def compute_ssim(orig: np.ndarray, recon: np.ndarray) -> float:
 
 
 def compute_bpp(num_bytes: int, height: int, width: int) -> float:
-    """Bits per pixel from compressed payload size in bytes."""
     return (num_bytes * 8.0) / float(height * width)

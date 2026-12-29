@@ -1,5 +1,3 @@
-"""Standards-compliant ITU-T T.81 canonical Huffman coding and binary bitstream I/O."""
-
 from pathlib import Path
 import sys
 import numpy as np
@@ -83,12 +81,9 @@ _AC_CHROMA_VALS = (
 
 
 class HuffmanTable:
-    """Canonical prefix-free Huffman encoder table + binary trie decoder."""
-
     def __init__(self, bits: tuple[int, ...], vals: tuple[int, ...]) -> None:
         self.encode_map: dict[int, tuple[int, int]] = {}  # sym -> (code_int, nbits)
-        # Flat binary trie: node -> [left_0, right_1] or leaf int symbol
-        self.root: list = [None, None]
+        self.root: list = [None, None]  # binary trie: [left_0, right_1] or int leaf
 
         code = 0
         idx = 0
@@ -123,101 +118,14 @@ AC_LUMA = HuffmanTable(_AC_LUMA_BITS, _AC_LUMA_VALS)
 AC_CHROMA = HuffmanTable(_AC_CHROMA_BITS, _AC_CHROMA_VALS)
 
 
-class BitWriter:
-    """Packs variable-length bit codes directly into compact bytes."""
-
-    def __init__(self) -> None:
-        self._buf = bytearray()
-        self._acc = 0
-        self._nbits = 0
-
-    def write_bits(self, value: int, nbits: int) -> None:
-        if nbits == 0:
-            return
-        self._acc = (self._acc << nbits) | (value & ((1 << nbits) - 1))
-        self._nbits += nbits
-        while self._nbits >= 8:
-            self._nbits -= 8
-            self._buf.append((self._acc >> self._nbits) & 0xFF)
-        self._acc &= (1 << self._nbits) - 1
-
-    def finish(self) -> tuple[bytes, int]:
-        """Flush trailing bits with 0-padding. Returns (packed_bytes, pad_bits)."""
-        pad = 0
-        if self._nbits > 0:
-            pad = 8 - self._nbits
-            self._buf.append((self._acc << pad) & 0xFF)
-            self._acc = 0
-            self._nbits = 0
-        return bytes(self._buf), pad
-
-
-class BitReader:
-    """Fast streaming bit reader and Huffman trie decoder over packed bytes."""
-
-    def __init__(self, data: bytes) -> None:
-        self._data = data
-        self._byte_pos = 0
-        self._acc = 0
-        self._nbits = 0
-
-    def _refill(self) -> None:
-        if self._byte_pos >= len(self._data):
-            raise EOFError("Unexpected end of bitstream")
-        self._acc = (self._acc << 8) | self._data[self._byte_pos]
-        self._byte_pos += 1
-        self._nbits += 8
-
-    def read_bits(self, nbits: int) -> int:
-        if nbits == 0:
-            return 0
-        while self._nbits < nbits:
-            self._refill()
-        self._nbits -= nbits
-        return (self._acc >> self._nbits) & ((1 << nbits) - 1)
-
-    def decode_huffman(self, table: HuffmanTable) -> int:
-        node = table.root
-        while True:
-            if self._nbits == 0:
-                self._refill()
-            self._nbits -= 1
-            bit = (self._acc >> self._nbits) & 1
-            nxt = node[bit]
-            if isinstance(nxt, int):
-                return nxt
-            if nxt is None:
-                raise ValueError("Invalid Huffman code in bitstream")
-            node = nxt
-
-
-def _encode_signed_amplitude(val: int) -> tuple[int, int]:
-    """JPEG ITU-T T.81 category (size) and additional amplitude bits."""
-    if val == 0:
-        return 0, 0
-    abs_v = abs(val)
-    size = abs_v.bit_length()
-    bits = val if val > 0 else ((1 << size) - 1 + val)
-    return size, bits
-
-
-def _decode_signed_amplitude(size: int, bits: int) -> int:
-    if size == 0:
-        return 0
-    if bits < (1 << (size - 1)):
-        return bits - ((1 << size) - 1)
-    return bits
-
-
 def encode_channel_blocks_py(quant_blocks: np.ndarray, ch_type: str) -> bytes:
-    """Pure-Python reference encoder for (bh, bw, 8, 8) int16 quantized DCT blocks."""
     dc_map = (DC_LUMA if ch_type == "Y" else DC_CHROMA).encode_map
     ac_map = (AC_LUMA if ch_type == "Y" else AC_CHROMA).encode_map
 
     eob_code, eob_len = ac_map[0x00]
     zrl_code, zrl_len = ac_map[0xF0]
 
-    # Convert once to Python lists to avoid per-element NumPy scalar indexing overhead
+    # Materialize as Python lists once to avoid NumPy scalar overhead in the inner loop
     rows = quant_blocks.reshape(-1, 64)[:, ZIGZAG_INDEX].tolist()
 
     buf = bytearray()
@@ -226,7 +134,6 @@ def encode_channel_blocks_py(quant_blocks: np.ndarray, ch_type: str) -> bytes:
     prev_dc = 0
 
     for blk in rows:
-        # 1. DC differential encoding
         dc_val = blk[0]
         diff = dc_val - prev_dc
         if diff > 2047:
@@ -252,7 +159,6 @@ def encode_channel_blocks_py(quant_blocks: np.ndarray, ch_type: str) -> bytes:
             buf.append((acc >> nbits) & 0xFF)
         acc &= (1 << nbits) - 1
 
-        # 2. AC Run-Length + Huffman encoding
         run = 0
         for idx in range(1, 64):
             val = blk[idx]
@@ -297,14 +203,12 @@ def encode_channel_blocks_py(quant_blocks: np.ndarray, ch_type: str) -> bytes:
 
 
 def encode_channel_blocks(quant_blocks: np.ndarray, ch_type: str, use_cpp: bool = True) -> bytes:
-    """Encode (bh, bw, 8, 8) int16 quantized DCT blocks (uses C++17 pybind11 when available)."""
     if use_cpp and _codec_cpp is not None:
         return _codec_cpp.encode_channel_blocks(quant_blocks, ch_type)
     return encode_channel_blocks_py(quant_blocks, ch_type)
 
 
 def decode_channel_blocks(data: bytes, bh: int, bw: int, ch_type: str) -> np.ndarray:
-    """Decode binary Huffman stream back to (bh, bw, 8, 8) int16 quantized DCT blocks."""
     dc_root = (DC_LUMA if ch_type == "Y" else DC_CHROMA).root
     ac_root = (AC_LUMA if ch_type == "Y" else AC_CHROMA).root
 
@@ -319,7 +223,6 @@ def decode_channel_blocks(data: bytes, bh: int, bw: int, ch_type: str) -> np.nda
     for _ in range(n_blocks):
         blk = [0] * 64
 
-        # 1. Decode DC category
         node = dc_root
         while True:
             if nbits == 0:
@@ -351,7 +254,6 @@ def decode_channel_blocks(data: bytes, bh: int, bw: int, ch_type: str) -> np.nda
             prev_dc += diff
         blk[0] = prev_dc
 
-        # 2. Decode AC coefficients
         idx = 1
         while idx < 64:
             node = ac_root

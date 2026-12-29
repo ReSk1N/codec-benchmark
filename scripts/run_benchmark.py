@@ -1,5 +1,3 @@
-"""Automated Rate-Distortion (JPEG vs. 2D Wavelet) & Vectorization Speedup Benchmark."""
-
 from __future__ import annotations
 
 import argparse
@@ -21,7 +19,6 @@ from codec.pipeline import JpegCodec, WaveletCodec
 
 
 def benchmark_dct_speedup(img_rgb: np.ndarray, repeats: int = 10) -> dict[str, float]:
-    """Compare original nested-loop 8x8 DCT vs. vectorized batched NumPy DCT."""
     y, _, _ = rgb_to_ycbcr_420(img_rgb)
 
     # Warmup
@@ -48,11 +45,11 @@ def benchmark_dct_speedup(img_rgb: np.ndarray, repeats: int = 10) -> dict[str, f
 
 
 def benchmark_entropy_cpp_speedup(
-    images: list[np.ndarray], qualities: list[int] = [50, 90]
+    images: list[np.ndarray], qualities: list[int] | None = None
 ) -> list[dict[str, float]]:
-    """Compare pure-Python vs. C++17 pybind11 Huffman channel encoding across all Kodak images."""
     if not HAS_CPP_ENTROPY:
         return []
+    qualities = qualities or [50, 90]
     rows = []
     for q in qualities:
         qy = scale_quant_table(BASE_QY, q)
@@ -238,8 +235,8 @@ def main() -> None:
     parser.add_argument(
         "--dataset",
         type=Path,
-        default=Path(r"D:\實習工作prep\projects\DISP\Pic\Kodak"),
-        help="Directory of images or a single image file.",
+        required=True,
+        help="Directory of images (e.g., Kodak) or a single image file.",
     )
     parser.add_argument("--max-images", type=int, default=24, help="Max images to benchmark.")
     parser.add_argument(

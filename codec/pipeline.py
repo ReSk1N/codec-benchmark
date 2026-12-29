@@ -1,5 +1,3 @@
-"""High-level binary codecs: JpegCodec (8x8 DCT + Huffman) and WaveletCodec (2D DWT + zlib)."""
-
 import struct
 import zlib
 import numpy as np
@@ -23,8 +21,6 @@ _DWT_HDR = struct.Struct("!4sHHBBfIII")  # magic, H, W, levels, wav_id, step, le
 
 
 class JpegCodec:
-    """End-to-end Baseline JPEG Codec (YCbCr 4:2:0 -> 8x8 DCT -> Quantize -> Binary Huffman)."""
-
     def encode_bytes(self, img_rgb: np.ndarray, quality: int = 50) -> bytes:
         h, w = img_rgb.shape[:2]
         q = int(np.clip(quality, 1, 100))
@@ -73,8 +69,6 @@ class JpegCodec:
 
 
 class WaveletCodec:
-    """Multi-level 2D Wavelet Codec (YCbCr 4:2:0 -> CDF 5/3 or Haar DWT -> Deadzone Quant -> zlib)."""
-
     def __init__(self, levels: int = 3, wavelet: str = "cdf53") -> None:
         if wavelet not in ("cdf53", "haar"):
             raise ValueError("wavelet must be 'cdf53' or 'haar'")
